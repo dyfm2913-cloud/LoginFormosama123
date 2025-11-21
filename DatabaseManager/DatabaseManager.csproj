@@ -1,0 +1,158 @@
+﻿using System;
+using System.Data;
+using System.Data.SqlClient;
+using Common.Models;
+
+namespace DatabaseManager
+{
+    public class DatabaseService : IDisposable
+    {
+        private SqlConnection _connection;
+        private readonly string _connectionString;
+        private bool _disposed = false;
+
+        public DatabaseService(string connectionString)
+        {
+            _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        }
+
+        public DatabaseService(DatabaseConfig config)
+        {
+            if (config == null)
+                throw new ArgumentNullException(nameof(config));
+            
+            _connectionString = config.GetConnectionString();
+        }
+
+        public SqlConnection GetConnection()
+        {
+            if (_connection == null || _connection.State != ConnectionState.Open)
+            {
+                _connection = new SqlConnection(_connectionString);
+                _connection.Open();
+            }
+            return _connection;
+        }
+
+        // نسخة مبسطة بدون async لـ .NET 4.6.2
+        public DataTable ExecuteQuery(string query, SqlParameter[] parameters = null)
+        {
+            using (var connection = GetConnection())
+            using (var command = new SqlCommand(query, connection))
+            {
+                command.CommandType = CommandType.Text;
+                
+                if (parameters != null)
+                    command.Parameters.AddRange(parameters);
+
+                var dataTable = new DataTable();
+                using (var adapter = new SqlDataAdapter(command))
+                {
+                    adapter.Fill(dataTable);
+                }
+                return dataTable;
+            }
+        }
+
+        public int ExecuteNonQuery(string query, SqlParameter[] parameters = null)
+        {
+            using (var connection = GetConnection())
+            using (var command = new SqlCommand(query, connection))
+            {
+                command.CommandType = CommandType.Text;
+                
+                if (parameters != null)
+                    command.Parameters.AddRange(parameters);
+
+                return command.ExecuteNonQuery();
+            }
+        }
+
+        public T ExecuteScalar<T>(string query, SqlParameter[] parameters = null)
+        {
+            using (var connection = GetConnection())
+            using (var command = new SqlCommand(query, connection))
+            {
+                command.CommandType = CommandType.Text;
+                
+                if (parameters != null)
+                    command.Parameters.AddRange(parameters);
+
+                var result = command.ExecuteScalar();
+                if (result == DBNull.Value || result == null)
+                    return default(T);
+                
+                return (T)Convert.ChangeType(result, typeof(T));
+            }
+        }
+
+        public void InitializeDatabase()
+        {
+            try
+            {
+                string createDatabase = @"
+                    IF NOT EXISTS(SELECT * FROM sys.databases WHERE name = 'LoginDB')
+                    BEGIN
+                        CREATE DATABASE LoginDB;
+                    END";
+
+                string createUsersTable = @"
+                    USE LoginDB;
+                    IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='Users' and xtype='U')
+                    BEGIN
+                        CREATE TABLE Users (
+                            Id INT IDENTITY(1,1) PRIMARY KEY,
+                            Username NVARCHAR(50) UNIQUE NOT NULL,
+                            PasswordHash NVARCHAR(255) NOT NULL,
+                            Email NVARCHAR(100),
+                            FirstName NVARCHAR(50),
+                            LastName NVARCHAR(50),
+                            IsActive BIT DEFAULT 1,
+                            CreatedDate DATETIME DEFAULT GETDATE(),
+                            LastLoginDate DATETIME NULL
+                        );
+
+                        -- Insert default admin user (password: admin123)
+                        INSERT INTO Users (Username, PasswordHash, Email, FirstName, LastName) 
+                        VALUES ('admin', 'EBJuTT1yFp6+rEiUgN1gL1PMTHPU4cdQbuHh6jCCW4A=', 'admin@system.com', 'System', 'Administrator');
+                    END";
+
+                // Create database using master connection
+                using (var masterConnection = new SqlConnection("Server=.;Database=master;Integrated Security=true;"))
+                {
+                    masterConnection.Open();
+                    using (var cmd = new SqlCommand(createDatabase, masterConnection))
+                    {
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+
+                // Create tables
+                ExecuteNonQuery(createUsersTable);
+            }
+            catch (Exception ex)
+            {
+                throw new Exception($"Database initialization failed: {ex.Message}", ex);
+            }
+        }
+
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        protected virtual void Dispose(bool disposing)
+        {
+            if (!_disposed)
+            {
+                if (disposing)
+                {
+                    _connection?.Close();
+                    _connection?.Dispose();
+                }
+                _disposed = true;
+            }
+        }
+    }
+}
